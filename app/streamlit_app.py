@@ -5,102 +5,71 @@ import joblib
 import numpy as np
 import pandas as pd
 
-# Fix path
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT_DIR)
 
 from src.feature_engineering import haversine
 
-st.set_page_config(page_title="Taxi App", layout="wide")
+st.set_page_config(page_title="NYC Taxi Trip Predictor", page_icon="🚕", layout="wide")
+st.title("NYC Taxi Trip Duration Predictor")
+st.caption("Estimate trip duration from pickup/drop-off coordinates and pickup details.")
 
-st.title("🚕 Smart Taxi Trip Predictor")
-
-# ======================
-# LOAD MODEL
-# ======================
 model_path = os.path.join(ROOT_DIR, "model", "model.pkl")
-
-if not os.path.exists(model_path):
-    st.error("Model not found!")
+if not os.path.isfile(model_path):
+    st.error("Model file not found. Check that model/model.pkl exists.")
     st.stop()
 
-model = joblib.load(model_path)
+try:
+    model = joblib.load(model_path)
+except (OSError, ValueError, EOFError) as error:
+    st.error(f"Could not load the saved model: {error}")
+    st.stop()
 
-# ======================
-# LAYOUT
-# ======================
-col1, col2 = st.columns(2)
+left, right = st.columns(2)
 
-with col1:
-    st.subheader("📍 Trip Input")
-
-    pickup_lat = st.number_input("Pickup Latitude", value=40.75)
-    pickup_lon = st.number_input("Pickup Longitude", value=-73.98)
-
-    dropoff_lat = st.number_input("Dropoff Latitude", value=40.78)
-    dropoff_lon = st.number_input("Dropoff Longitude", value=-73.99)
-
+with left:
+    st.subheader("Trip details")
+    pickup_lat = st.number_input("Pickup latitude", min_value=-90.0, max_value=90.0, value=40.75)
+    pickup_lon = st.number_input("Pickup longitude", min_value=-180.0, max_value=180.0, value=-73.98)
+    dropoff_lat = st.number_input("Drop-off latitude", min_value=-90.0, max_value=90.0, value=40.78)
+    dropoff_lon = st.number_input("Drop-off longitude", min_value=-180.0, max_value=180.0, value=-73.99)
     passengers = st.slider("Passengers", 1, 6, 1)
-    hour = st.slider("Hour", 0, 23, 12)
-    weekday = st.slider("Weekday (0=Mon)", 0, 6, 2)
+    hour = st.slider("Pickup hour", 0, 23, 12)
+    weekday = st.slider("Pickup weekday (Monday = 0)", 0, 6, 2)
 
-# ======================
-# DISTANCE
-# ======================
-distance = haversine(pickup_lon, pickup_lat, dropoff_lon, dropoff_lat)
+distance = float(haversine(pickup_lon, pickup_lat, dropoff_lon, dropoff_lat))
 
-# ======================
-# MAP
-# ======================
-with col2:
-    st.subheader("🗺 Route Map")
-
+with right:
+    st.subheader("Pickup and drop-off points")
     map_df = pd.DataFrame({
         "lat": [pickup_lat, dropoff_lat],
-        "lon": [pickup_lon, dropoff_lon]
+        "lon": [pickup_lon, dropoff_lon],
     })
-
     st.map(map_df)
+    st.metric("Straight-line distance", f"{distance:.2f} km")
 
-# ======================
-# PREDICTION
-# ======================
-if st.button("🚀 Predict"):
+if st.button("Predict trip duration", type="primary", use_container_width=True):
+    if distance <= 0:
+        st.warning("Pickup and drop-off coordinates must be different.")
+    else:
+        # Keep this feature order consistent with the saved training pipeline.
+        features = np.array([[distance, passengers, hour, weekday]], dtype=float)
+        prediction_seconds = float(model.predict(features)[0])
 
-    input_data = np.array([[distance, passengers, hour, weekday]])
-    prediction = model.predict(input_data)[0]
+        if not np.isfinite(prediction_seconds) or prediction_seconds <= 0:
+            st.warning("The model returned an invalid duration estimate for these inputs.")
+        else:
+            duration_minutes = prediction_seconds / 60.0
 
-    minutes = prediction / 60
+            st.subheader("Prediction")
+            metric1, metric2 = st.columns(2)
+            metric1.metric("Estimated duration", f"{duration_minutes:.1f} minutes")
+            metric2.metric("Straight-line distance", f"{distance:.2f} km")
 
-    # ======================
-    # PRICE CALCULATION
-    # ======================
-    base_fare = 2.5
-    cost_per_km = 1.5
-    cost_per_min = 0.3
-
-    price = base_fare + (distance * cost_per_km) + (minutes * cost_per_min)
-
-    # ======================
-    # OUTPUT
-    # ======================
-    st.markdown("---")
-    st.subheader("📊 Trip Summary")
-
-    colA, colB, colC = st.columns(3)
-
-    colA.metric("📏 Distance (km)", f"{distance:.2f}")
-    colB.metric("🕒 Duration (min)", f"{minutes:.2f}")
-    colC.metric("💰 Estimated Price ($)", f"{price:.2f}")
-
-    # ======================
-    # CHART
-    # ======================
-    st.subheader("📈 Insights")
-
-    chart_df = pd.DataFrame({
-        "Metric": ["Distance", "Duration", "Price"],
-        "Value": [distance, minutes, price]
-    })
-
-    st.bar_chart(chart_df.set_index("Metric"))
+            # This is a simple illustrative calculation, not a trained fare model.
+            example_fare = 2.5 + (distance * 1.5) + (duration_minutes * 0.3)
+            st.metric("Illustrative fare (not model output)", f"${example_fare:.2f}")
+            st.caption(
+                "The duration is predicted by the saved model. The fare is only a fixed-rate "
+                "example and is not trained on taxi fare records."
+            )
